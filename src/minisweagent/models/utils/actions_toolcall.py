@@ -80,6 +80,36 @@ TEXT_TOOLS = [
 ]
 
 TOOL_DEFINITIONS = [BASH_TOOL, *TEXT_TOOLS]
+NATIVE_TOOL_NAMES = frozenset(tool["function"]["name"] for tool in TOOL_DEFINITIONS)
+
+
+def validate_native_tools(names: list[str]) -> frozenset[str]:
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate tool names in allowlist")
+    if unknown := set(names) - NATIVE_TOOL_NAMES:
+        raise ValueError(f"unknown native tools: {', '.join(sorted(unknown))}")
+    return frozenset(names)
+
+
+class NativeToolSelection:
+    """Per-model native tool advertisement; dispatch enforcement is separate."""
+
+    _allowed_tools: frozenset[str] | None = None
+
+    def set_allowed_tools(self, names: list[str]) -> None:
+        self._allowed_tools = validate_native_tools(names)
+
+    def tool_definitions(self) -> list[dict]:
+        if self._allowed_tools is None:
+            return TOOL_DEFINITIONS
+        return [tool for tool in TOOL_DEFINITIONS if tool["function"]["name"] in self._allowed_tools]
+
+    def apply_tool_selection(self, request: dict) -> None:
+        request.pop("tools", None)
+        if self._allowed_tools is not None:
+            request.pop("tool_choice", None)
+        if tools := self.tool_definitions():
+            request["tools"] = tools
 
 
 def parse_action_arguments(tool_name: str, args: object) -> dict:

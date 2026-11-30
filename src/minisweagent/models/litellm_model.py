@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from minisweagent.exceptions import FormatError
 from minisweagent.models import GLOBAL_MODEL_STATS
 from minisweagent.models.utils.actions_toolcall import (
-    TOOL_DEFINITIONS,
+    NativeToolSelection,
     format_toolcall_observation_messages,
     parse_toolcall_actions,
 )
@@ -77,7 +77,7 @@ class LitellmModelConfig(BaseModel):
         return value
 
 
-class LitellmModel:
+class LitellmModel(NativeToolSelection):
     def __init__(self, *, config_class: Callable = LitellmModelConfig, **kwargs):
         self.config = config_class(**kwargs)
         if self.config.litellm_model_registry and Path(self.config.litellm_model_registry).is_file():
@@ -95,12 +95,9 @@ class LitellmModel:
 
     def _query(self, messages: list[dict[str, str]], **kwargs):
         try:
-            return litellm.completion(
-                model=self.config.model_name,
-                messages=messages,
-                tools=TOOL_DEFINITIONS,
-                **self._request_kwargs(**kwargs),
-            )
+            request = self._request_kwargs(**kwargs)
+            self.apply_tool_selection(request)
+            return litellm.completion(model=self.config.model_name, messages=messages, **request)
         except litellm.exceptions.AuthenticationError as e:
             e.message += " You can permanently set your API key with `mini-extra config set KEY VALUE`."
             raise e

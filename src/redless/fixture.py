@@ -26,7 +26,7 @@ class FixtureExecutor:
     def capability_report(cls) -> CapabilityReport:
         return CapabilityReport(
             supported=sorted(cls.supported_capabilities),
-            unavailable=["resume_checkpoint", "workspace_containment"],
+            unavailable=["resume_checkpoint", "workspace_containment", "native_tool_allowlist"],
         )
 
     def execute(self, request: TaskRequest, cancellation: threading.Event) -> TaskResult:
@@ -40,6 +40,9 @@ class FixtureExecutor:
                 "The deterministic fixture does not support one or more requested capabilities.",
                 {"capabilities": unsupported},
             )
+
+        if request.execution_policy and request.execution_policy.allowed_tools is not None:
+            return _failure(request, started, "unsupported_execution_policy", "The fixture does not enforce tool allowlists.")
 
         workspace, error = _workspace_for(request)
         if error is not None:

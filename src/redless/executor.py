@@ -17,6 +17,7 @@ from minisweagent.agents import get_agent
 from minisweagent.config import get_config_from_spec
 from minisweagent.environments import get_environment
 from minisweagent.models import get_model
+from minisweagent.models.utils.actions_toolcall import NativeToolSelection, validate_native_tools
 from redless.contracts import Artifact, CapabilityReport, StructuredError, TaskRequest, TaskResult
 
 SUPPORTED_CAPABILITIES = {
@@ -26,6 +27,7 @@ SUPPORTED_CAPABILITIES = {
     "cancellation_request_support",
     "cancellation_confirmation_support",
     "native_tools",
+    "native_tool_allowlist",
     "status_events",
 }
 
@@ -130,19 +132,35 @@ class _AssessmentAwareModel:
         return getattr(self._model, name)
 
 
+class ToolAuthorizationError(RuntimeError):
+    """A task attempted an unauthorized tool invocation."""
+
+
 class _CancellationAwareEnvironment:
-    def __init__(self, environment: Any, cancellation: threading.Event):
+    def __init__(
+        self, environment: Any, cancellation: threading.Event, allowed_tools: frozenset[str] | None = None
+    ):
         self._environment = environment
         self._cancellation = cancellation
+        self._allowed_tools = allowed_tools
+
+    def _authorize(self, tool: str) -> None:
+        if self._allowed_tools is not None and tool not in self._allowed_tools:
+            raise ToolAuthorizationError(f"Tool is not allowed: {tool}")
 
     def execute(self, action: dict, cwd: str = "", *, timeout: int | None = None) -> dict[str, Any]:
         _raise_if_cancelled(self._cancellation)
+        self._authorize("bash")
         result = self._environment.execute(action, cwd=cwd, timeout=timeout)
         _raise_if_cancelled(self._cancellation)
         return result
 
     def execute_text(self, action: dict) -> dict[str, Any]:
         _raise_if_cancelled(self._cancellation)
+        tool = action.get("tool")
+        if self._allowed_tools is not None and tool not in ("read_text", "replace_text", "create_text"):
+            raise ToolAuthorizationError("Invalid text tool invocation")
+        self._authorize(tool)
         result = self._environment.execute_text(action)
         _raise_if_cancelled(self._cancellation)
         return result
@@ -192,11 +210,13 @@ class RedlessExecutor:
         environment_factory: EnvironmentFactory = get_environment,
         agent_factory: AgentFactory = get_agent,
         config_loader: ConfigLoader = get_config_from_spec,
+        max_allowed_tools: list[str] | None = None,
     ):
         self._model_factory = model_factory
         self._environment_factory = environment_factory
         self._agent_factory = agent_factory
         self._config_loader = config_loader
+        self._max_allowed_tools = None if max_allowed_tools is None else validate_native_tools(max_allowed_tools)
 
     def execute(self, request: TaskRequest, cancellation: threading.Event) -> TaskResult:
         started = _now()
@@ -215,18 +235,37 @@ class RedlessExecutor:
             policy_error = _policy_error(request)
             if policy_error is not None:
                 return _failure(request, started, "unsupported_execution_policy", policy_error)
+            requested = request.execution_policy.allowed_tools if request.execution_policy else None
+            try:
+                allowed = None if requested is None else validate_native_tools(requested)
+            except ValueError as exc:
+                return _failure(request, started, "invalid_tool_policy", str(exc))
+            if self._max_allowed_tools is not None and (allowed is None or not allowed <= self._max_allowed_tools):
+                return _failure(request, started, "tool_policy_denied", "Explicit task tools must be within the administrator allowlist.")
             _raise_if_cancelled(cancellation)
             workspace = _prepare_workspace(request)
             config = self._load_config(request, workspace.path)
+            if allowed is not None:
+                if config["model"].get("model_class", "litellm") not in ("llama_cpp", "litellm") or config["agent"].get("agent_class", "default") != "default":
+                    raise ToolAuthorizationError("Explicit tool policies require the native llama_cpp or litellm model and default agent.")
+                config["agent"]["system_template"] += (
+                    "\nTask tool policy: only the advertised tools are authorized. "
+                    "Do not request any other tool. If evidence is unavailable, report the limitation. "
+                    "Return final results as a normal text response."
+                )
             if request.assessment is not None:
                 config["model"]["max_retries"] = 0
             model = self._model_factory(config=config["model"])
+            if allowed is not None:
+                if not isinstance(model, NativeToolSelection):
+                    raise ToolAuthorizationError("Model does not support native tool selection.")
+                model.set_allowed_tools(sorted(allowed))
             if request.assessment is not None:
                 model = _AssessmentAwareModel(model, request.assessment)
             environment = self._environment_factory(config["environment"])
             agent = self._agent_factory(
                 _CancellationAwareModel(model, cancellation),
-                _CancellationAwareEnvironment(environment, cancellation),
+                _CancellationAwareEnvironment(environment, cancellation, allowed),
                 config["agent"],
                 default_type="default",
             )
@@ -253,6 +292,8 @@ class RedlessExecutor:
                 )
         except _CancellationRequested:
             result = _cancelled(request, started)
+        except ToolAuthorizationError as exc:
+            result = _failure(request, started, "tool_policy_denied", str(exc))
         except Exception as exc:
             result = _failure(
                 request,
@@ -383,8 +424,6 @@ def _policy_error(request: TaskRequest) -> str | None:
     policy = request.execution_policy
     if policy is None:
         return None
-    if policy.allowed_tools:
-        return "allowed_tools is not yet enforceable by the existing agent tool adapters"
     if policy.network_access != "inherit":
         return "network_access policies other than inherit are not yet enforceable by every environment"
     return None

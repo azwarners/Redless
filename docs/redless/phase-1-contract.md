@@ -35,6 +35,40 @@ Model references accept a configured profile, model name, or endpoint URL. Crede
 are not fields in the contract, and endpoint URLs containing user information are
 rejected.
 
+## Native tool authorization
+
+The optional `execution_policy.allowed_tools` field has the following semantics:
+
+- Omitted or null: retain trusted legacy execution behavior.
+- Empty list: advertise and authorize no native tools.
+- Nonempty list: advertise and authorize exactly the named native tools.
+- Unknown or duplicate names fail before inference.
+
+Supported names are `bash`, `read_text`, `replace_text`, and `create_text`.
+Explicit policies initially support the default agent with the native
+`llama_cpp` and `litellm` model adapters. Other adapters fail closed.
+The execution boundary independently denies unauthorized calls even if the
+model emits a valid but unadvertised tool call. Denial terminates the task
+with a structured `tool_policy_denied` error; earlier authorized actions
+are not rolled back.
+
+An administrator may start `redless-machine --max-allowed-tools read_text`
+to require explicit per-task allowlists and reject requests exceeding that
+ceiling. An empty administrator ceiling permits only explicit empty lists.
+This is a trusted process configuration, not authentication for remote callers.
+
+**Bash is unrestricted when authorized.** Tool authorization is not filesystem
+containment, network isolation, or prevention of indirect actions through Bash.
+Run under the existing unprivileged worker account and use OS-level restrictions
+as appropriate. Network policy enforcement remains unavailable. The deterministic
+fixture does not implement native tool authorization.
+
+Example task request fragment:
+
+```json
+{"execution_policy":{"allowed_tools":["read_text"]},"required_capabilities":["native_tool_allowlist"]}
+```
+
 ## Status and result
 
 The lifecycle states are:

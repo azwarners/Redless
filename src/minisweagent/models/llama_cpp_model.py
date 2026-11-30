@@ -12,7 +12,7 @@ from minisweagent.exceptions import ModelStreamError
 from minisweagent.models.litellm_model import LitellmModelConfig
 from minisweagent.models.llama_log import format_llama_server_stats, read_llama_server_log
 from minisweagent.models.utils.actions_toolcall import (
-    TOOL_DEFINITIONS,
+    NativeToolSelection,
     format_toolcall_observation_messages,
 )
 from minisweagent.models.utils.openai_multimodal import expand_multimodal_content
@@ -39,7 +39,7 @@ class _ToolCall:
     type: str = "function"
 
 
-class LlamaCppModel:
+class LlamaCppModel(NativeToolSelection):
     """Use llama-server directly; LiteLLM is deliberately not involved."""
 
     _STREAM_FRAGMENT_LIMIT = 1200
@@ -101,14 +101,14 @@ class LlamaCppModel:
         protocol = get_tool_protocol(self.config.tool_protocol)
         request = {
             "model": self.config.model_name,
-            "messages": protocol.prepare_request(messages, TOOL_DEFINITIONS),
+            "messages": protocol.prepare_request(messages, self.tool_definitions()),
             **self.config.model_kwargs,
             **kwargs,
             "stream": True,
         }
         # Keep the agent's tool protocol authoritative. In particular, a
         # stale ``tools`` value in model_kwargs must not disable tools.
-        request["tools"] = TOOL_DEFINITIONS
+        self.apply_tool_selection(request)
         request.pop("api_base", None)
         request.pop("api_key", None)
         response = requests.post(

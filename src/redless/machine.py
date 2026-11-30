@@ -244,8 +244,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Use the deterministic contract fixture instead of the real execution backend.",
     )
+    parser.add_argument(
+        "--max-allowed-tools", nargs="*", default=None, metavar="TOOL",
+        help="Administrator ceiling; require explicit task allowlists (zero names denies all tools).",
+    )
     arguments = parser.parse_args(argv)
-    executor = FixtureExecutor() if arguments.fixture else None
+    if arguments.fixture and arguments.max_allowed_tools is not None:
+        parser.error("--max-allowed-tools is not supported with --fixture")
+    try:
+        executor = FixtureExecutor() if arguments.fixture else RedlessExecutor(max_allowed_tools=arguments.max_allowed_tools)
+    except ValueError as exc:
+        parser.error(str(exc))
     server = MachineServer(executor, output=sys.stdout, error=sys.stderr)
     return server.run(sys.stdin)
 
