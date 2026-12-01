@@ -47,7 +47,10 @@ class RedlessBackend:
             required_capabilities=["native_tool_allowlist"],
         )
         result = RedlessExecutor(max_allowed_tools=profile.allowed_tools).execute(request, cancellation)
-        return Outcome(result.state, result.model_dump(mode="json"))
+        state = result.state
+        if result.error and result.error.code == "inference_stop_unconfirmed":
+            state = "uncertain"
+        return Outcome(state, result.model_dump(mode="json"))
 
 
 def main() -> None:

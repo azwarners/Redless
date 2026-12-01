@@ -26,6 +26,20 @@ class FormatError(InterruptAgentFlow):
     """Raised when the LM's output is not in the expected format."""
 
 
+class InferenceInterrupted(Exception):
+    """A cancellation interrupted an HTTP inference request.
+
+    A closed local stream is not proof that remote inference stopped.
+    """
+
+    def __init__(self, *, remote_stopped: bool = False):
+        self.remote_stopped = remote_stopped
+        super().__init__(
+            "Inference cancelled; remote idle confirmed."
+            if remote_stopped else "Inference disconnected; remote termination unconfirmed."
+        )
+
+
 class ModelStreamError(Exception):
     """Raised when a model server returns malformed or interrupted stream data."""
 

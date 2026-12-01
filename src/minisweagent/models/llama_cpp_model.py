@@ -2,13 +2,14 @@
 
 import json
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import requests
 
-from minisweagent.exceptions import ModelStreamError
+from minisweagent.exceptions import InferenceInterrupted, ModelStreamError
 from minisweagent.models.litellm_model import LitellmModelConfig
 from minisweagent.models.llama_log import format_llama_server_stats, read_llama_server_log
 from minisweagent.models.utils.actions_toolcall import (
@@ -17,11 +18,14 @@ from minisweagent.models.utils.actions_toolcall import (
 )
 from minisweagent.models.utils.openai_multimodal import expand_multimodal_content
 from minisweagent.models.utils.tool_protocol import get_tool_protocol
+from minisweagent.models.utils.inference_cancel import confirm_dedicated_server_idle
 
 
 class LlamaCppModelConfig(LitellmModelConfig):
     response_streaming: Literal["off", "status", "draft"] = "draft"
     """Direct llama.cpp transport mode. ``draft`` prints provisional text to stderr."""
+    cancel_verify_idle_timeout_seconds: float = 0
+    """Opt in only for a dedicated llama-server; zero leaves remote stop unconfirmed."""
     tool_protocol: Literal["openai"] = "openai"
     """Tool syntax used by the model."""
 
@@ -46,6 +50,28 @@ class LlamaCppModel(NativeToolSelection):
 
     def __init__(self, **kwargs):
         self.config = LlamaCppModelConfig(**kwargs)
+        self._cancellation: threading.Event | None = None
+        if not 0 <= self.config.cancel_verify_idle_timeout_seconds <= 300:
+            raise ValueError("cancel verification timeout must be between 0 and 300 seconds")
+
+    def set_cancellation_event(self, cancellation: threading.Event) -> None:
+        self._cancellation = cancellation
+
+    def _cancel_requested(self) -> bool:
+        return self._cancellation is not None and self._cancellation.is_set()
+
+    def _interrupt(self, response, *, observed: bool) -> None:
+        # Close on the reading thread; do not race requests/urllib3 internals.
+        try:
+            response.close()
+        except Exception:
+            raise InferenceInterrupted() from None
+        confirmed = False
+        if observed and self.config.cancel_verify_idle_timeout_seconds:
+            confirmed = confirm_dedicated_server_idle(
+                self._endpoint(), self._headers(), self.config.cancel_verify_idle_timeout_seconds
+            )
+        raise InferenceInterrupted(remote_stopped=confirmed)
 
     def _endpoint(self) -> str:
         base = self.config.model_kwargs.get("api_base", "http://127.0.0.1:8080/v1")
@@ -111,14 +137,29 @@ class LlamaCppModel(NativeToolSelection):
         self.apply_tool_selection(request)
         request.pop("api_base", None)
         request.pop("api_key", None)
-        response = requests.post(
-            self._endpoint(),
-            headers=self._headers(),
-            json=request,
-            timeout=self._request_timeout(),
-            stream=True,
-        )
-        response.raise_for_status()
+        if self._cancel_requested():
+            raise InferenceInterrupted(remote_stopped=True)
+        try:
+            response = requests.post(
+                self._endpoint(),
+                headers=self._headers(),
+                json=request,
+                timeout=self._request_timeout(),
+                stream=True,
+            )
+        except requests.RequestException:
+            if self._cancel_requested():
+                raise InferenceInterrupted() from None
+            raise
+        # SSE is UTF-8 even when the server omits the charset.
+        response.encoding = "utf-8"
+        try:
+            response.raise_for_status()
+        except BaseException:
+            close = getattr(response, "close", None)
+            if close:
+                close()
+            raise
         content: list[str] = []
         calls: dict[int, _ToolCall] = {}
         usage: dict[str, Any] = {}
@@ -126,9 +167,11 @@ class LlamaCppModel(NativeToolSelection):
         stream_state: dict[str, Any] = {"open": False, "label": ""}
 
         def consume_chunk(chunk: dict) -> None:
-            nonlocal finish_reason
+            nonlocal finish_reason, saw_finish
             usage.update(chunk.get("usage") or {})
             for choice in chunk.get("choices", []):
+                if choice.get("finish_reason"):
+                    saw_finish = True
                 finish_reason = choice.get("finish_reason") or finish_reason
                 delta = choice.get("delta") or {}
                 # Non-streaming Chat Completions responses use ``message``;
@@ -157,6 +200,8 @@ class LlamaCppModel(NativeToolSelection):
                     call.function.arguments += function.get("arguments") or ""
 
         saw_chunk = False
+        saw_done = False
+        saw_finish = False
         pending_payload = ""
         pending_line = 0
 
@@ -181,7 +226,11 @@ class LlamaCppModel(NativeToolSelection):
             return True
 
         try:
-            for line_number, raw_line in enumerate(response.iter_lines(decode_unicode=True), start=1):
+            for line_number, raw_line in enumerate(response.iter_lines(decode_unicode=False), start=1):
+                if self._cancel_requested() and not saw_finish:
+                    # A parsed chunk proves the request reached the server, unlike
+                    # an HTTP connection or an SSE keepalive alone.
+                    self._interrupt(response, observed=saw_chunk)
                 if not raw_line:
                     if pending_payload:
                         raise stream_error(
@@ -203,6 +252,7 @@ class LlamaCppModel(NativeToolSelection):
                                 payload=pending_payload,
                                 line_number=pending_line,
                             )
+                        saw_done = True
                         break
                 else:
                     # Be liberal with OpenAI-compatible servers that ignore
@@ -230,12 +280,21 @@ class LlamaCppModel(NativeToolSelection):
                     pending_payload = payload
                     pending_line = line_number
         except requests.RequestException as error:
+            if self._cancel_requested():
+                self._interrupt(response, observed=saw_chunk)
             raise stream_error(
                 "llama.cpp stream disconnected before the response completed.",
                 payload=pending_payload,
                 line_number=pending_line,
                 error=error,
             ) from error
+        finally:
+            close = getattr(response, "close", None)
+            if close:
+                close()
+            if self.config.response_streaming == "draft" and stream_state.get("open"):
+                print(file=sys.stderr, flush=True)
+                stream_state["open"] = False
         if pending_payload:
             raise stream_error(
                 "llama.cpp stream ended before its JSON payload was complete.",
@@ -246,9 +305,13 @@ class LlamaCppModel(NativeToolSelection):
             body = response.json()
             if isinstance(body, dict):
                 consume_chunk(body)
-        if self.config.response_streaming == "draft":
-            if stream_state.get("open"):
-                print(file=sys.stderr, flush=True)
+        if self._cancel_requested():
+            if saw_done or saw_finish:
+                raise InferenceInterrupted(remote_stopped=True)
+            raise InferenceInterrupted()
+        if saw_chunk and not (saw_done or saw_finish):
+            raise stream_error("llama.cpp stream ended without a terminal marker.",
+                               payload="", line_number=0)
         tool_calls = [calls[index] for index in sorted(calls)]
         if tool_calls and self.config.response_streaming == "draft" and content:
             self._print("Model requested tools; draft text is not the final result.")

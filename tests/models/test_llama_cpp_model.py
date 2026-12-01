@@ -272,3 +272,78 @@ def test_model_stream_error_is_saved_in_trajectory(monkeypatch, tmp_path):
     assert extra["model_stream"]["payload_fragment"] == "{not json}"
 
 
+
+
+def test_cancel_stream_discards_partial_answer(monkeypatch):
+    import threading
+    from minisweagent.exceptions import InferenceInterrupted
+
+    cancellation = threading.Event()
+
+    class CancelResponse(RawResponse):
+        closed = False
+
+        def iter_lines(self, decode_unicode=True):
+            yield b'data: {"choices":[{"delta":{"content":"partial"}}]}'
+            cancellation.set()
+            yield b'data: {"choices":[{"delta":{"content":"never returned"}}]}'
+
+        def close(self):
+            self.closed = True
+
+    response = CancelResponse([])
+    monkeypatch.setattr("minisweagent.models.llama_cpp_model.requests.post", lambda *a, **k: response)
+    model = LlamaCppModel(model_name="local", response_streaming="off")
+    model.set_cancellation_event(cancellation)
+    with pytest.raises(InferenceInterrupted) as exc:
+        model.query([])
+    assert not exc.value.remote_stopped
+    assert response.closed
+
+
+def test_cancel_stream_with_verified_idle(monkeypatch):
+    import threading
+    from minisweagent.exceptions import InferenceInterrupted
+
+    cancellation = threading.Event()
+
+    class CancelResponse(RawResponse):
+        closed = False
+
+        def iter_lines(self, decode_unicode=True):
+            yield b'data: {"choices":[{"delta":{"content":"partial"}}]}'
+            cancellation.set()
+            yield b": keepalive"
+
+        def close(self):
+            self.closed = True
+
+    response = CancelResponse([])
+    monkeypatch.setattr("minisweagent.models.llama_cpp_model.requests.post", lambda *a, **k: response)
+
+    def verify(*args):
+        assert response.closed
+        return True
+
+    monkeypatch.setattr("minisweagent.models.llama_cpp_model.confirm_dedicated_server_idle", verify)
+    model = LlamaCppModel(model_name="local", cancel_verify_idle_timeout_seconds=10)
+    model.set_cancellation_event(cancellation)
+    with pytest.raises(InferenceInterrupted) as exc:
+        model.query([])
+    assert exc.value.remote_stopped
+
+
+def test_utf8_sse_is_decoded_without_latin1(monkeypatch):
+    response = RawResponse([
+        'data: {"choices":[{"delta":{"content":"one—two"}}]}'.encode("utf-8"),
+        b"data: [DONE]",
+    ])
+    monkeypatch.setattr("minisweagent.models.llama_cpp_model.requests.post", lambda *a, **k: response)
+    assert LlamaCppModel(model_name="local", response_streaming="off").query([])["content"] == "one—two"
+
+
+def test_partial_stream_without_terminal_marker_is_not_success(monkeypatch):
+    response = RawResponse(['data: {"choices":[{"delta":{"content":"partial"}}]}'])
+    monkeypatch.setattr("minisweagent.models.llama_cpp_model.requests.post", lambda *a, **k: response)
+    with pytest.raises(ModelStreamError, match="terminal marker"):
+        LlamaCppModel(model_name="local", response_streaming="off").query([])

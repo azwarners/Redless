@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from minisweagent.agents import get_agent
+from minisweagent.exceptions import InferenceInterrupted
 from minisweagent.config import get_config_from_spec
 from minisweagent.environments import get_environment
 from minisweagent.models import get_model
@@ -256,6 +257,9 @@ class RedlessExecutor:
             if request.assessment is not None:
                 config["model"]["max_retries"] = 0
             model = self._model_factory(config=config["model"])
+            set_cancellation = getattr(model, "set_cancellation_event", None)
+            if callable(set_cancellation):
+                set_cancellation(cancellation)
             if allowed is not None:
                 if not isinstance(model, NativeToolSelection):
                     raise ToolAuthorizationError("Model does not support native tool selection.")
@@ -290,6 +294,18 @@ class RedlessExecutor:
                     "The Redless agent stopped without submitting a final result.",
                     {"exit_status": agent_result.get("exit_status", "")},
                 )
+        except InferenceInterrupted as exc:
+            if exc.remote_stopped:
+                result = _cancelled(request, started)
+            else:
+                # Preserve artifacts and uncertainty even if writing the result
+                # destination fails. The queue must not release this lane.
+                result = _failure(
+                    request, started, "inference_stop_unconfirmed",
+                    "Local inference stream interrupted; remote termination unconfirmed."
+                ).model_copy(update={"cancellation_requested": True})
+                _write_result_destination(request, result)
+                return result
         except _CancellationRequested:
             result = _cancelled(request, started)
         except ToolAuthorizationError as exc:
