@@ -96,17 +96,25 @@ class NativeToolSelection:
 
     _allowed_tools: frozenset[str] | None = None
 
+    _external_definitions: tuple[dict, ...] = ()
+
+    def set_external_tools(self, definitions: list[dict]) -> None:
+        self._external_definitions = tuple(definitions)
+
+    def external_tool_names(self) -> frozenset[str]:
+        return frozenset(tool["function"]["name"] for tool in self._external_definitions)
+
     def set_allowed_tools(self, names: list[str]) -> None:
         self._allowed_tools = validate_native_tools(names)
 
     def tool_definitions(self) -> list[dict]:
         if self._allowed_tools is None:
-            return TOOL_DEFINITIONS
-        return [tool for tool in TOOL_DEFINITIONS if tool["function"]["name"] in self._allowed_tools]
+            return [*TOOL_DEFINITIONS, *self._external_definitions]
+        return [tool for tool in TOOL_DEFINITIONS if tool["function"]["name"] in self._allowed_tools] + list(self._external_definitions)
 
     def apply_tool_selection(self, request: dict) -> None:
         request.pop("tools", None)
-        if self._allowed_tools is not None:
+        if self._allowed_tools is not None or self._external_definitions:
             request.pop("tool_choice", None)
         if tools := self.tool_definitions():
             request["tools"] = tools
@@ -146,7 +154,8 @@ def parse_action_arguments(tool_name: str, args: object) -> dict:
 
 
 def parse_toolcall_actions(
-    tool_calls: list, *, format_error_template: str, template_kwargs: dict | None = None
+    tool_calls: list, *, format_error_template: str, template_kwargs: dict | None = None,
+    external_names: frozenset[str] = frozenset()
 ) -> list[dict]:
     """Parse tool calls from the response. Raises FormatError if unknown tool or invalid args.
 
@@ -179,7 +188,13 @@ def parse_toolcall_actions(
         except Exception as e:
             error_msg = f"Error parsing tool call arguments: {e}."
         try:
-            action = parse_action_arguments(tool_call.function.name, args)
+            name = tool_call.function.name
+            if name in external_names:
+                if not isinstance(args, dict):
+                    raise ValueError("External tool arguments must be a JSON object.")
+                action = {"tool": name, "arguments": args}
+            else:
+                action = parse_action_arguments(name, args)
         except ValueError as e:
             error_msg += str(e)
         if error_msg:

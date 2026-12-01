@@ -324,6 +324,7 @@ class LlamaCppModel(NativeToolSelection):
                 "".join(content), tool_calls,
                 format_error_template=self.config.format_error_template,
                 finish_reason=finish_reason,
+                external_names=self.external_tool_names(),
             )
         except Exception as error:
             if hasattr(error, "messages"):

@@ -4,7 +4,7 @@ from typing import Any
 
 from hoogetzwutnext import Job, JobQueue
 
-from minisweagent.models.utils.actions_toolcall import validate_native_tools
+from redless.outbound_mcp.config import validate_tool_names
 from redless.job_api.config import Settings
 
 
@@ -38,7 +38,7 @@ class JobService:
         if not task.strip() or len(task) > self.settings.max_task_chars:
             raise ValueError("task is empty or exceeds configured size")
         selected = self.settings.profiles[profile]
-        if not validate_native_tools(allowed_tools) <= set(selected.allowed_tools):
+        if not validate_tool_names(allowed_tools, self.settings.external_tools) <= set(selected.allowed_tools):
             raise PermissionError("tools exceed profile permissions")
         job = self.queue.submit(
             {"owner": caller, "task": task, "profile": profile, "allowed_tools": allowed_tools},

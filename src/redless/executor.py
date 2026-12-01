@@ -20,6 +20,9 @@ from minisweagent.environments import get_environment
 from minisweagent.models import get_model
 from minisweagent.models.utils.actions_toolcall import NativeToolSelection, validate_native_tools
 from redless.contracts import Artifact, CapabilityReport, StructuredError, TaskRequest, TaskResult
+from redless.outbound_mcp.config import RemoteTool, validate_tool_names
+from redless.outbound_mcp.client import MCPTools
+from minisweagent.models.utils.actions_toolcall import NATIVE_TOOL_NAMES
 
 SUPPORTED_CAPABILITIES = {
     "task_execution",
@@ -29,6 +32,7 @@ SUPPORTED_CAPABILITIES = {
     "cancellation_confirmation_support",
     "native_tools",
     "native_tool_allowlist",
+    "outbound_mcp_tools",
     "status_events",
 }
 
@@ -139,11 +143,13 @@ class ToolAuthorizationError(RuntimeError):
 
 class _CancellationAwareEnvironment:
     def __init__(
-        self, environment: Any, cancellation: threading.Event, allowed_tools: frozenset[str] | None = None
+        self, environment: Any, cancellation: threading.Event, allowed_tools: frozenset[str] | None = None,
+        external: MCPTools | None = None,
     ):
         self._environment = environment
         self._cancellation = cancellation
         self._allowed_tools = allowed_tools
+        self._external = external
 
     def _authorize(self, tool: str) -> None:
         if self._allowed_tools is not None and tool not in self._allowed_tools:
@@ -159,6 +165,13 @@ class _CancellationAwareEnvironment:
     def execute_text(self, action: dict) -> dict[str, Any]:
         _raise_if_cancelled(self._cancellation)
         tool = action.get("tool")
+        if isinstance(tool, str) and tool.startswith("mcp_"):
+            self._authorize(tool)
+            if self._external is None or tool not in self._external.catalog:
+                raise ToolAuthorizationError("External tool not authorized.")
+            result = self._external.execute(tool, action.get("arguments"))
+            _raise_if_cancelled(self._cancellation)
+            return result
         if self._allowed_tools is not None and tool not in ("read_text", "replace_text", "create_text"):
             raise ToolAuthorizationError("Invalid text tool invocation")
         self._authorize(tool)
@@ -212,12 +225,15 @@ class RedlessExecutor:
         agent_factory: AgentFactory = get_agent,
         config_loader: ConfigLoader = get_config_from_spec,
         max_allowed_tools: list[str] | None = None,
+        external_tools: dict[str, RemoteTool] | None = None,
     ):
         self._model_factory = model_factory
         self._environment_factory = environment_factory
         self._agent_factory = agent_factory
         self._config_loader = config_loader
-        self._max_allowed_tools = None if max_allowed_tools is None else validate_native_tools(max_allowed_tools)
+        self._external_tools = external_tools or {}
+        validate_tool_names([], self._external_tools)
+        self._max_allowed_tools = None if max_allowed_tools is None else validate_tool_names(max_allowed_tools, self._external_tools)
 
     def execute(self, request: TaskRequest, cancellation: threading.Event) -> TaskResult:
         started = _now()
@@ -238,7 +254,7 @@ class RedlessExecutor:
                 return _failure(request, started, "unsupported_execution_policy", policy_error)
             requested = request.execution_policy.allowed_tools if request.execution_policy else None
             try:
-                allowed = None if requested is None else validate_native_tools(requested)
+                allowed = None if requested is None else validate_tool_names(requested, self._external_tools)
             except ValueError as exc:
                 return _failure(request, started, "invalid_tool_policy", str(exc))
             if self._max_allowed_tools is not None and (allowed is None or not allowed <= self._max_allowed_tools):
@@ -260,16 +276,22 @@ class RedlessExecutor:
             set_cancellation = getattr(model, "set_cancellation_event", None)
             if callable(set_cancellation):
                 set_cancellation(cancellation)
+            external = None
             if allowed is not None:
                 if not isinstance(model, NativeToolSelection):
                     raise ToolAuthorizationError("Model does not support native tool selection.")
-                model.set_allowed_tools(sorted(allowed))
+                model.set_allowed_tools(sorted(allowed & NATIVE_TOOL_NAMES))
+                if allowed - NATIVE_TOOL_NAMES:
+                    if request.assessment is not None:
+                        raise ToolAuthorizationError("External MCP tools are not enabled for read-only assessment mode.")
+                    external = MCPTools(self._external_tools, allowed, cancellation)
+                    model.set_external_tools(external.discover())
             if request.assessment is not None:
                 model = _AssessmentAwareModel(model, request.assessment)
             environment = self._environment_factory(config["environment"])
             agent = self._agent_factory(
                 _CancellationAwareModel(model, cancellation),
-                _CancellationAwareEnvironment(environment, cancellation, allowed),
+                _CancellationAwareEnvironment(environment, cancellation, allowed, external),
                 config["agent"],
                 default_type="default",
             )

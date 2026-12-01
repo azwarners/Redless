@@ -178,6 +178,7 @@ class LitellmModel(NativeToolSelection):
             tool_calls,
             format_error_template=self.config.format_error_template,
             template_kwargs={"finish_reason": response.choices[0].finish_reason},
+            external_names=self.external_tool_names(),
         )
 
     def format_message(self, **kwargs) -> dict:

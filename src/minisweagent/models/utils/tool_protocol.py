@@ -25,12 +25,14 @@ class OpenAIToolProtocol:
     def prepare_request(self, messages: list[dict], tools: list[dict]) -> list[dict]:
         return [{k: v for k, v in message.items() if k != "extra"} for message in messages]
 
-    def parse_response(self, content: str, tool_calls: list, *, format_error_template: str, finish_reason: str) -> list[dict]:
+    def parse_response(self, content: str, tool_calls: list, *, format_error_template: str, finish_reason: str,
+                       external_names: frozenset[str] = frozenset()) -> list[dict]:
         if tool_calls:
             return parse_toolcall_actions(
                 tool_calls,
                 format_error_template=format_error_template,
                 template_kwargs={"finish_reason": finish_reason},
+                external_names=external_names,
             )
         if finish_reason == "tool_calls":
             return parse_toolcall_actions(

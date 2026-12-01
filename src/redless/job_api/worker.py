@@ -9,7 +9,7 @@ from pathlib import Path
 
 from hoogetzwutnext import Job, JobQueue, Outcome, Worker
 
-from minisweagent.models.utils.actions_toolcall import validate_native_tools
+from redless.outbound_mcp.config import validate_tool_names
 from redless.contracts import TaskRequest
 from redless.executor import RedlessExecutor
 from redless.job_api.config import Settings, load_settings
@@ -25,7 +25,7 @@ class RedlessBackend:
             profile = self.settings.profiles[payload["profile"]]
             if payload["profile"] not in self.settings.clients.get(payload["owner"], []):
                 raise ValueError("profile no longer authorized")
-            if job.lane != profile.lane or not validate_native_tools(payload["allowed_tools"]) <= set(profile.allowed_tools):
+            if job.lane != profile.lane or not validate_tool_names(payload["allowed_tools"], self.settings.external_tools) <= set(profile.allowed_tools):
                 raise ValueError("lane or tools no longer authorized")
             if not re.fullmatch(r"[0-9a-f]{32}", job.id):
                 raise ValueError("invalid job ID")
@@ -46,7 +46,8 @@ class RedlessBackend:
             destinations={"trajectory_path": str(run / "trajectory.json"), "result_path": str(run / "result.json")},
             required_capabilities=["native_tool_allowlist"],
         )
-        result = RedlessExecutor(max_allowed_tools=profile.allowed_tools).execute(request, cancellation)
+        result = RedlessExecutor(max_allowed_tools=profile.allowed_tools,
+                                 external_tools=self.settings.external_tools).execute(request, cancellation)
         state = result.state
         if result.error and result.error.code == "inference_stop_unconfirmed":
             state = "uncertain"

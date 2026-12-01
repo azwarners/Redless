@@ -51,6 +51,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mcp-client = ["fastmcp>=2.12,<3"]
 mcp = ["fastmcp>=2.12,<3", "hoogetzwutnext @ git+https://github.com/azwarners/HoogetzWutnext.git@7aa6e2a2ff0c11a64a9428d056349234bdf76363"]
 
 full = [
