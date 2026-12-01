@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from redless.temporal import clock_context, temporal_messages
+from redless.temporal import clock_context, TEMPORAL_INSTRUCTIONS
 from redless.research.search import web_search
 
 
@@ -14,14 +14,42 @@ def test_clock_timezone():
     assert clock["utc_time"].endswith("+00:00")
 
 
-def test_refresh_does_not_mutate_history(monkeypatch):
-    messages = [{"role": "system", "content": "Static instructions"},
-                {"role": "user", "content": "What day is it?"}]
-    first = temporal_messages(messages, "UTC")
-    assert "Trusted execution-environment time" in first[0]["content"]
-    assert messages[0]["content"] == "Static instructions"
-    assert first[1] == messages[1]
-    assert temporal_messages(messages, "UTC")[0]["content"].count("Trusted execution-environment") == 1
+def test_timestamp_is_captured_once_per_assignment(monkeypatch):
+    from copy import deepcopy
+    from minisweagent.agents.default import DefaultAgent
+    from minisweagent.environments.local import LocalEnvironment
+    from minisweagent.models.llama_cpp_model import LlamaCppModel
+
+    times = iter([
+        {"weekday": "Monday", "local_time": "2026-11-30T12:00:00-07:00",
+         "utc_time": "2026-11-30T19:00:00+00:00", "timezone": "America/Phoenix"},
+        {"weekday": "Monday", "local_time": "2026-11-30T13:00:00-07:00",
+         "utc_time": "2026-11-30T20:00:00+00:00", "timezone": "America/Phoenix"},
+    ])
+    monkeypatch.setattr("redless.temporal.clock_context", lambda tz: next(times))
+    model = LlamaCppModel(model_name="fixture")
+    requests = []
+
+    def query(messages):
+        requests.append(deepcopy(messages))
+        final = len(requests) != 1
+        return {"role": "assistant", "content": "answer" if final else "working",
+                "extra": {"is_final": final, "final_text": "answer" if final else "", "actions": []}}
+
+    monkeypatch.setattr(model, "query", query)
+    agent = DefaultAgent(model=model, env=LocalEnvironment(),
+                         system_template="Static instructions", instance_template="{{task}}",
+                         timezone="America/Phoenix")
+    agent.run("first assignment")
+    agent.run("second assignment")
+    assert requests[0][:2] == requests[1][:2]
+    assert requests[0][0] == requests[2][0]
+    assert requests[0][0]["content"] == "Static instructions\n\n" + TEMPORAL_INSTRUCTIONS
+    assert requests[0][1]["content"].startswith("[Redless runtime metadata — assignment start]")
+    assert "12:00:00" in requests[0][1]["content"]
+    assert "13:00:00" in requests[2][1]["content"]
+    assert requests[0][1]["content"].endswith("first assignment")
+    assert requests[2][1]["content"].endswith("second assignment")
 
 
 def test_search_bounds_and_links(monkeypatch):

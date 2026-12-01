@@ -2,11 +2,15 @@
 
 Install `pip install -e '.[mcp,research]'`.
 
-The default agent refreshes a trusted system-message timestamp before every
-model request. It does not modify stored conversation history. Configure
+The default agent appends static trust instructions to the system message
+and prefixes the initial task message with a timestamp captured once when
+the assignment starts, not when queued. Both messages remain stable during
+subsequent inference calls and are recorded in the trajectory. This preserves
+the static system prefix across assignments and avoids timestamp-driven cache
+invalidation during an assignment. The timestamp is not a live clock; use
+the authorized current-time tool for later time checks. Configure
 `agent.timezone` in a standalone YAML profile, or set the top-level
 `timezone` in the job gateway/worker JSON configuration (default UTC).
-Changing the timestamp may reduce prompt-cache reuse after the static prefix.
 
 The separate research MCP service binds loopback only. Give it a randomly
 generated bearer token (at least 32 characters) in REDLESS_RESEARCH_TOKEN,

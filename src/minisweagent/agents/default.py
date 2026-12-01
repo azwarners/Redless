@@ -23,7 +23,7 @@ from minisweagent.exceptions import (
     TimeExceeded,
 )
 from minisweagent.utils.serialize import recursive_merge
-from redless.temporal import temporal_messages
+from redless.temporal import TEMPORAL_INSTRUCTIONS, temporal_task_prefix
 from zoneinfo import ZoneInfo
 
 
@@ -31,7 +31,7 @@ class AgentConfig(BaseModel):
     """Check the config files in minisweagent/config for example settings."""
 
     timezone: str = "UTC"
-    """IANA timezone for trusted execution-time system context."""
+    """IANA timezone for trusted assignment-start metadata."""
     system_template: str
     """Template for the system message (the first message)."""
     instance_template: str
@@ -283,9 +283,14 @@ class DefaultAgent:
         """Run step() until agent is finished. Returns dictionary with exit_status, submission keys."""
         self.extra_template_vars |= {"task": task, **kwargs}
         self.messages = []
+        prefix = temporal_task_prefix(self.config.timezone)
         self.add_messages(
-            self.model.format_message(role="system", content=self._render_template(self.config.system_template)),
-            self.model.format_message(role="user", content=self._render_template(self.config.instance_template)),
+            self.model.format_message(
+                role="system", content=self._render_template(self.config.system_template) + "\n\n" + TEMPORAL_INSTRUCTIONS
+            ),
+            self.model.format_message(
+                role="user", content=prefix + self._render_template(self.config.instance_template)
+            ),
         )
         while True:
             try:
@@ -354,7 +359,7 @@ class DefaultAgent:
         self._progress(f"Waiting for model response (call {self.n_calls})…")
         started = time.monotonic()
         try:
-            message = self.model.query(temporal_messages(self._messages_for_model(), self.config.timezone))
+            message = self.model.query(self._messages_for_model())
         finally:
             self.model_elapsed_seconds += time.monotonic() - started
         self.cost += message.get("extra", {}).get("cost", 0.0)
