@@ -1,6 +1,7 @@
 """Administrator-owned configuration for the MCP gateway and workers."""
 
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -21,6 +22,7 @@ class Settings(BaseModel):
     workspace_root: Path
     profiles: dict[str, Profile]
     clients: dict[str, list[str]]
+    timezone: str = "UTC"
     external_tools: dict[str, RemoteTool] = Field(default_factory=dict)
     max_task_chars: int = Field(default=100000, ge=1, le=1000000)
 
@@ -28,6 +30,10 @@ class Settings(BaseModel):
     def check_config(self):
         if not self.profiles or not self.clients:
             raise ValueError("configure at least one profile and client")
+        try:
+            ZoneInfo(self.timezone)
+        except (KeyError, ValueError) as exc:
+            raise ValueError("invalid IANA timezone") from exc
         validate_tool_names([], self.external_tools)
         for profile in self.profiles.values():
             validate_tool_names(profile.allowed_tools, self.external_tools)

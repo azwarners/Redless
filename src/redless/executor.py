@@ -226,11 +226,13 @@ class RedlessExecutor:
         config_loader: ConfigLoader = get_config_from_spec,
         max_allowed_tools: list[str] | None = None,
         external_tools: dict[str, RemoteTool] | None = None,
+        timezone_name: str | None = None,
     ):
         self._model_factory = model_factory
         self._environment_factory = environment_factory
         self._agent_factory = agent_factory
         self._config_loader = config_loader
+        self._timezone_name = timezone_name
         self._external_tools = external_tools or {}
         validate_tool_names([], self._external_tools)
         self._max_allowed_tools = None if max_allowed_tools is None else validate_tool_names(max_allowed_tools, self._external_tools)
@@ -377,6 +379,8 @@ class RedlessExecutor:
             environment_config["timeout"] = policy.timeout_seconds
         if policy is not None and policy.wall_time_limit_seconds is not None:
             agent_config["wall_time_limit_seconds"] = policy.wall_time_limit_seconds
+        if self._timezone_name is not None:
+            agent_config["timezone"] = self._timezone_name
         agent_config["output_path"] = _trajectory_path(request)
         environment_config["cwd"] = str(workspace_path)
         return {"model": model_config, "environment": environment_config, "agent": agent_config}

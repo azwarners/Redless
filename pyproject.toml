@@ -52,6 +52,7 @@ dependencies = [
 
 [project.optional-dependencies]
 mcp-client = ["fastmcp>=2.12,<3"]
+research = ["fastmcp>=2.12,<3", "ddgs>=9,<10"]
 mcp = ["fastmcp>=2.12,<3", "hoogetzwutnext @ git+https://github.com/azwarners/HoogetzWutnext.git@7aa6e2a2ff0c11a64a9428d056349234bdf76363"]
 
 full = [
@@ -97,6 +98,7 @@ redless = "minisweagent.run.mini:app"
 redless-machine = "redless.machine:main"
 redless-mcp = "redless.job_api.server:main"
 redless-worker = "redless.job_api.worker:main"
+redless-research-mcp = "redless.research.server:main"
 mini = "minisweagent.run.mini:app"
 mini-swe-agent = "minisweagent.run.mini:app"
 redless-workspace = "minisweagent.run.workspace:app"

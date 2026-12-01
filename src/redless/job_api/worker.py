@@ -47,7 +47,8 @@ class RedlessBackend:
             required_capabilities=["native_tool_allowlist"],
         )
         result = RedlessExecutor(max_allowed_tools=profile.allowed_tools,
-                                 external_tools=self.settings.external_tools).execute(request, cancellation)
+                                 external_tools=self.settings.external_tools,
+                                 timezone_name=self.settings.timezone).execute(request, cancellation)
         state = result.state
         if result.error and result.error.code == "inference_stop_unconfirmed":
             state = "uncertain"

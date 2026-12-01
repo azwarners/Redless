@@ -23,11 +23,15 @@ from minisweagent.exceptions import (
     TimeExceeded,
 )
 from minisweagent.utils.serialize import recursive_merge
+from redless.temporal import temporal_messages
+from zoneinfo import ZoneInfo
 
 
 class AgentConfig(BaseModel):
     """Check the config files in minisweagent/config for example settings."""
 
+    timezone: str = "UTC"
+    """IANA timezone for trusted execution-time system context."""
     system_template: str
     """Template for the system message (the first message)."""
     instance_template: str
@@ -60,6 +64,7 @@ class DefaultAgent:
     def __init__(self, model: Model, env: Environment, *, config_class: type = AgentConfig, **kwargs):
         """See the `AgentConfig` class for permitted keyword arguments."""
         self.config = config_class(**kwargs)
+        ZoneInfo(self.config.timezone)
         self.messages: list[dict] = []
         self.model = model
         self.env = env
@@ -349,7 +354,7 @@ class DefaultAgent:
         self._progress(f"Waiting for model response (call {self.n_calls})…")
         started = time.monotonic()
         try:
-            message = self.model.query(self._messages_for_model())
+            message = self.model.query(temporal_messages(self._messages_for_model(), self.config.timezone))
         finally:
             self.model_elapsed_seconds += time.monotonic() - started
         self.cost += message.get("extra", {}).get("cost", 0.0)
